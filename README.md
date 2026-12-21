@@ -1,5 +1,11 @@
 # lidar-road-segmentation
 
+![3D viewer: a labelled LiDAR frame next to its camera photos](docs/viewer.jpg)
+
+*The 3D viewer from step 3, showing training labels, not model output. The screenshot is
+from an earlier version with two classes (ground, obstacle); the viewer now shows road,
+flat and object. Data and photos: FZI-AURA, CC BY-SA 4.0.*
+
 Labels every LiDAR point as **road**, **flat** (but not road) or **object**. It trains
 [LitePT-S](https://github.com/prs-eth/LitePT) from scratch on
 [FZI-AURA](https://huggingface.co/datasets/fzi-forschungszentrum-informatik/FZI-AURA).
@@ -7,12 +13,6 @@ The label depends only on the AURA class of each point.
 
 Output: a label and three probabilities per point. Clustering, height checks and hulls
 happen elsewhere.
-
-![3D viewer: a labelled LiDAR frame next to its camera photos](docs/viewer.jpg)
-
-*The 3D viewer from step 3, showing training labels, not model output. The screenshot is
-from an earlier version with two classes (ground, obstacle); the viewer now shows road,
-flat and object. Data and photos: FZI-AURA, CC BY-SA 4.0.*
 
 **Status:** the data conversion was run on real AURA keyframes, and the geometry code has
 tests. The full `prepare` command has not been run to the end. Everything that needs a GPU
