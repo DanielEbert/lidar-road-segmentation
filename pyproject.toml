@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lidar-road-segmentation"
+version = "0.1.0"
+description = "Road/flat/object LiDAR point segmentation: LitePT trained on FZI-AURA"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "fzi-aura[download]>=1.0.2"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["lidar_road"]
+
+[tool.setuptools.package-data]
+lidar_road = ["viewer.html"]

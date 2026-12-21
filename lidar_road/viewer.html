@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>lidar-road-segmentation viewer</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; overflow: hidden; background: #14161a; color: #e8e8e8;
+         font: 13px/1.45 system-ui, sans-serif; }
+  aside { width: 290px; flex: none; overflow-y: auto; padding: 12px; background: #1d2026; }
+  h2 { margin: 16px 0 4px; font-size: 12px; font-weight: 600; color: #a9b0bb; }
+  h2:first-child { margin-top: 0; }
+  button { font: inherit; color: inherit; background: #2a2e36; border: 0; border-radius: 4px; padding: 4px 8px; cursor: pointer; }
+  button:hover { background: #3a404b; }
+  button.on { background: #2f62c9; }
+  .frame { display: block; width: 100%; text-align: left; margin: 2px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .item { display: flex; gap: 8px; align-items: center; width: 100%; background: none; text-align: left; padding: 2px 4px; }
+  .item.off { opacity: .35; text-decoration: line-through; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; flex: none; }
+  .bar { height: 12px; border-radius: 3px; }
+  .row { display: flex; flex-wrap: wrap; gap: 4px; }
+  label { display: block; margin-top: 6px; }
+  input[type=range] { width: 100%; margin: 0; }
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #views { flex: 1; min-height: 0; display: flex; }
+  #view, #photo { position: relative; min-width: 0; flex: 1 1 0; overflow: hidden; }
+  #photo { border-left: 2px solid #2a2e36; background: #000; }
+  #photo.large { flex-grow: 2.5; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  #photo header { position: absolute; top: 0; left: 0; right: 0; padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; background: #1d2026e0; }
+  #photo header b { margin-right: auto; }
+  #strip { flex: none; display: flex; gap: 4px; padding: 4px; background: #1d2026; }
+  #strip button { flex: 1 1 0; min-width: 0; padding: 2px; font-size: 11px; }
+  #strip img { display: block; width: 100%; aspect-ratio: 8 / 5; object-fit: cover; border-radius: 2px; }
+  [hidden] { display: none !important; }
+  #top, #info { position: absolute; left: 12px; max-width: 640px; padding: 8px 12px; background: #1d2026e0; border-radius: 6px; pointer-events: none; }
+  #top { top: 12px; } #info { bottom: 12px; white-space: pre-wrap; }
+  #top b { font-size: 15px; } #top small { color: #a9b0bb; }
+</style>
+<aside>
+  <h2>Colour by</h2>
+  <div class="row" id="modes"></div>
+  <div id="legend" style="margin-top:8px"></div>
+  <h2>View</h2>
+  <div class="row">
+    <button id="reset" title="R">Reset</button>
+    <button id="above" title="T">From above</button><button id="paper" title="B">Light / dark</button>
+  </div>
+  <label>Stretch height <span id="stretchV"></span><input type="range" id="stretch" min="1" max="6" step="0.5" value="1"></label>
+  <label>Point size<input type="range" id="size" min="0.4" max="4" step="0.1" value="1.2"></label>
+  <div id="frames"></div>
+</aside>
+<main>
+  <div id="views">
+    <div id="view"><canvas id="c"></canvas><div id="top"></div><div id="info"></div></div>
+    <div id="photo" hidden>
+      <canvas id="p"></canvas>
+      <header><b id="photoName"></b><button id="dots" title="P">Show points</button>
+        <button id="fit" title="F">Whole photo</button><button id="large" title="L">Larger</button></header>
+    </div>
+  </div>
+  <div id="strip" hidden></div>
+</main>
+<script>
+const S = /*SETTINGS*/null;
+const $ = id => document.getElementById(id);
+const HELP = "Drag: rotate   Right-drag or Shift-drag: move   Wheel: zoom\nClick a point: details. Click a second one: height difference.   ← →: other frame";
+
+const LABELS = [["road", "#9a9a9a"], ["flat, not road", "#35a7ff"], ["object", "#d62828"], ["not used", "#dddddd"]];
+const CLASS_COLOURS = {1: "#888888", 2: "#f72585", 3: "#c77dff", 4: "#7f5539", 5: "#ff3b30", 6: "#ff3b30", 7: "#4895ef",
+  8: "#4361ee", 9: "#3a0ca3", 11: "#ff9f1c", 12: "#ff9f1c", 16: "#b08968", 17: "#a68a64", 18: "#d4a373", 19: "#e9c46a",
+  22: "#ffe066", 23: "#fff3b0", 25: "#2d8a4e", 26: "#70e000", 27: "#555555", 28: "#ffb703", 32: "#ff9f1c", 33: "#ff9f1c"};
+const SENSOR_COLOURS = ["#ff5964", "#35a7ff", "#ffe74c", "#6bf178"];
+const MODES = [["labels", "Training labels"], ["class", "AURA class"], ["height", "Height"], ["sensor", "LiDAR"]];
+const LOW = -0.3, HIGH = 0.5;  // height colours (m)
+
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const heightColour = t => {
+  const stops = [[48, 60, 160], [40, 160, 200], [120, 210, 110], [250, 220, 60], [220, 50, 40]];
+  const x = Math.min(.9999, Math.max(0, t)) * 4, i = Math.floor(x), f = x - i;
+  return stops[i].map((a, k) => a + (stops[i + 1][k] - a) * f);
+};
+
+let mode = "labels", hidden = {labels: new Set(), class: new Set(), sensor: new Set()};
+let light = false, frame = null, wanted = 0, picks = [];
+let colours = null, camera = null, lastCamera = "front_wide", dots = false, photoImage = null, overlay = null, zoom = null;
+let cam = {x: 0, y: 0, z: 0, yaw: 0, pitch: .6, dist: 40};
+
+// ---------- WebGL ----------
+const canvas = $("c"), gl = canvas.getContext("webgl", {antialias: false, preserveDrawingBuffer: true});
+if (!gl) $("top").textContent = "This browser has no WebGL, so the 3D view cannot be shown.";
+const shader = (type, text) => {
+  const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+};
+const program = gl.createProgram();
+// colour.a = 0 hides a point.
+gl.attachShader(program, shader(gl.VERTEX_SHADER, `
+  attribute vec3 position; attribute vec4 colour; uniform mat4 view; uniform float stretch, size; varying vec3 c;
+  void main() {
+    c = colour.rgb;
+    gl_Position = view * vec4(position.xy, position.z * stretch, 1.0);
+    gl_PointSize = clamp(size / gl_Position.w, 1.0, 40.0);
+    if (colour.a == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }`));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }"));
+gl.linkProgram(program); gl.useProgram(program);
+const at = {p: gl.getAttribLocation(program, "position"), c: gl.getAttribLocation(program, "colour")};
+const uniform = n => gl.getUniformLocation(program, n);
+const U = {view: uniform("view"), stretch: uniform("stretch"), size: uniform("size")};
+const buffers = {p: gl.createBuffer(), c: gl.createBuffer(), lp: gl.createBuffer(), lc: gl.createBuffer()};
+gl.enable(gl.DEPTH_TEST);
+gl.enableVertexAttribArray(at.p); gl.enableVertexAttribArray(at.c);
+
+function bind(p, c) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, p); gl.vertexAttribPointer(at.p, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, c); gl.vertexAttribPointer(at.c, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+}
+const fill = (b, data) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); };
+
+function matrix() {
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const f = [cp * cy, cp * sy, -sp], r = [sy, -cy, 0], u = [sp * cy, sp * sy, cp];
+  const e = [cam.x - f[0] * cam.dist, cam.y - f[1] * cam.dist, cam.z * +$("stretch").value - f[2] * cam.dist];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const fy = 1.8, fx = fy * canvas.height / canvas.width, N = .2, F = 500, A = (F + N) / (F - N), B = 2 * F * N / (F - N);
+  const m = [];
+  for (let i = 0; i < 3; i++) m.push(r[i] * fx, u[i] * fy, A * f[i], f[i]);
+  m.push(-dot(r, e) * fx, -dot(u, e) * fy, -A * dot(f, e) - B, -dot(f, e));
+  return new Float32Array(m);
+}
+
+let pending = false;
+const redraw = () => { if (!pending) { pending = true; requestAnimationFrame(draw); } };
+function draw() {
+  pending = false;
+  const w = Math.round(canvas.clientWidth * devicePixelRatio), h = Math.round(canvas.clientHeight * devicePixelRatio);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(...(light ? [1, 1, 1] : [.055, .06, .075]), 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const stretch = +$("stretch").value;
+  gl.uniformMatrix4fv(U.view, false, matrix());
+  gl.uniform1f(U.stretch, stretch);
+  gl.uniform1f(U.size, +$("size").value * h * .035);
+  if (frame) { bind(buffers.p, buffers.c); gl.drawArrays(gl.POINTS, 0, frame.n); }
+  // Car outline and a cross at the clicked point.
+  const lines = [], tints = [];
+  const line = (a, b, c) => { lines.push(...a, ...b); tints.push(...c, 128, ...c, 128); };
+  const [x0, y0, z0, x1, y1, z1] = S.egoBox, grey = light ? [90, 90, 90] : [190, 190, 190];
+  const P = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  P.forEach((p, i) => { const q = P[(i + 1) % 4]; for (const z of [0, z1]) line([...p, z], [...q, z], grey); line([...p, 0], [...p, z1], grey); });
+  line([x1, 0, z1], [x1 + 1.5, 0, z1], grey); line([x1 + 1.5, 0, z1], [x1 + 1, .3, z1], grey); line([x1 + 1.5, 0, z1], [x1 + 1, -.3, z1], grey);
+  const cross = light ? [0, 0, 0] : [255, 255, 255];
+  for (const i of picks.slice(-1)) {
+    const [x, y, z] = frame.p.subarray(3 * i, 3 * i + 3);
+    line([x - .25, y, z], [x + .25, y, z], cross); line([x, y - .25, z], [x, y + .25, z], cross); line([x, y, z], [x, y, z + .5 / stretch], cross);
+  }
+  fill(buffers.lp, new Float32Array(lines)); fill(buffers.lc, new Uint8Array(tints));
+  bind(buffers.lp, buffers.lc); gl.drawArrays(gl.LINES, 0, lines.length / 3);
+}
+
+// ---------- colours and legend ----------
+const idOf = i => mode === "labels" ? frame.label[i] : mode === "class" ? frame.raw[i] : frame.sensor[i];
+const visible = i => mode === "height" || !hidden[mode].has(idOf(i));
+
+function recolour() {
+  if (!frame) return;
+  const items = legendItems(), table = {}, out = new Uint8Array(frame.n * 4);
+  for (const [id, , colour] of items) table[id] = rgb(colour);
+  for (let i = 0; i < frame.n; i++) {
+    let c, shown = 255;
+    if (mode === "height") c = heightColour((frame.p[3 * i + 2] - LOW) / (HIGH - LOW));
+    else { const id = idOf(i); c = table[id]; if (hidden[mode].has(id)) shown = 0; }
+    out[4 * i] = c[0]; out[4 * i + 1] = c[1]; out[4 * i + 2] = c[2]; out[4 * i + 3] = shown;
+  }
+  colours = out; fill(buffers.c, out); redraw(); drawOverlay();
+}
+function legendItems() {
+  if (mode === "labels") return LABELS.map(([n, c], i) => [i, n, c]);
+  if (mode === "sensor") return S.sensors.map((n, i) => [i, n, SENSOR_COLOURS[i]]);
+  if (mode === "class") return [...new Set(frame.raw)].sort((a, b) => a - b).map(i => [i, S.classes[i] || "class " + i, CLASS_COLOURS[i] || "#8d99ae"]);
+  return [];
+}
+function legend() {
+  const box = $("legend"); box.replaceChildren();
+  const add = (name, colour, off, click) => {
+    const b = document.createElement("button"), d = document.createElement("span");
+    b.className = "item" + (off ? " off" : ""); d.className = "dot"; d.style.background = colour;
+    b.append(d, name); b.title = "Click to show or hide"; b.onclick = () => { click(); legend(); recolour(); }; box.append(b);
+  };
+  if (mode === "height") {
+    const bar = document.createElement("div"), text = document.createElement("div");
+    bar.className = "bar"; bar.style.background = `linear-gradient(90deg, ${[0, .25, .5, .75, 1].map(t => `rgb(${heightColour(t).map(Math.round)})`)})`;
+    text.textContent = `${LOW} m to ${HIGH} m above the road at the car`; box.append(bar, text); return;
+  }
+  if (frame) for (const [id, name, colour] of legendItems())
+    add(name, colour, hidden[mode].has(id), () => hidden[mode].has(id) ? hidden[mode].delete(id) : hidden[mode].add(id));
+}
+function setMode(m) {
+  mode = m; [...$("modes").children].forEach(b => b.classList.toggle("on", b.dataset.mode === m)); legend(); recolour();
+}
+
+// ---------- frames ----------
+const cache = new Map();
+function show(number) {
+  const info = S.frames.find(f => f.number === number) || S.frames[0];
+  wanted = info.number; history.replaceState(null, "", "#" + wanted);
+  document.querySelectorAll(".frame").forEach(b => { const on = +b.dataset.n === wanted; b.classList.toggle("on", on); if (on) b.scrollIntoView({block: "nearest"}); });
+  const top = $("top"), b = document.createElement("b"), s = document.createElement("small");
+  b.textContent = `${info.number}. ${info.scene}`; s.textContent = `${info.frame}   ${info.points.toLocaleString("en")} points`;
+  top.replaceChildren(b, document.createElement("br"), s);
+  if (cache.has(wanted)) return use(cache.get(wanted));
+  $("info").textContent = "Loading…";
+  const script = document.createElement("script");
+  script.src = `frames/${wanted}.js`; script.onload = () => script.remove();
+  script.onerror = () => { $("info").textContent = `Could not load frames/${info.number}.js`; };
+  document.head.append(script);
+}
+window.frameData = (number, text) => {
+  const info = S.frames.find(f => f.number === number), n = info.points, bytes = atob(text), buf = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) buf[i] = bytes.charCodeAt(i);
+  const p = Float32Array.from(new Int16Array(buf.buffer, 0, 3 * n), v => v * S.scale), part = k => buf.subarray((6 + k) * n, (7 + k) * n);
+  const f = {info, n, p, raw: part(0), sensor: part(1), label: part(2)};
+  cache.set(number, f); if (cache.size > 6) cache.delete(cache.keys().next().value);
+  if (number === wanted) use(f);
+};
+function use(f) {
+  frame = f; picks = []; camera = null; $("info").textContent = HELP; fill(buffers.p, f.p);
+  legend(); recolour(); buildStrip();
+}
+function wholeFrame() { cam = {x: 0, y: 0, z: 0, yaw: 0, pitch: .6, dist: 40}; redraw(); }
+function fromAbove() { cam = {...cam, yaw: 0, pitch: Math.PI / 2, dist: Math.max(cam.dist, 28)}; redraw(); }
+const step = d => { const i = S.frames.findIndex(f => f.number === wanted); show(S.frames[(i + d + S.frames.length) % S.frames.length].number); };
+
+// ---------- photos ----------
+const photo = $("p"), pen = photo.getContext("2d");
+function project(c, x, y, z) {  // vehicle frame to photo pixels and distance
+  const m = c.matrix, w = m[8] * x + m[9] * y + m[10] * z + m[11];
+  return w < .3 ? null : [(m[0] * x + m[1] * y + m[2] * z + m[3]) / w, (m[4] * x + m[5] * y + m[6] * z + m[7]) / w, w];
+}
+function bestCamera(point) {  // the photo that has the point closest to its middle
+  let best = null, most = 0;
+  for (const [name, c] of Object.entries(frame.info.cameras)) {
+    const q = project(c, ...point); if (!q) continue;
+    const middle = 1 - 2 * Math.max(Math.abs(q[0] / c.width - .5), Math.abs(q[1] / c.height - .5));
+    if (middle > most) { most = middle; best = name; }
+  }
+  return best;
+}
+const photoFile = name => `cameras/${frame.info.number}/${name}.jpg`;
+function buildStrip() {
+  const names = Object.keys(frame.info.cameras), strip = $("strip");
+  $("photo").hidden = strip.hidden = !names.length; strip.replaceChildren(); const before = lastCamera; camera = null; photoImage = null;
+  for (const name of names) {
+    const b = document.createElement("button"), i = document.createElement("img");
+    i.src = photoFile(name); i.alt = ""; b.dataset.camera = name; b.append(i, name.replace("_", " ")); b.onclick = () => { showCamera(name); b.blur(); }; strip.append(b);
+  }
+  if (names.length) showCamera(names.includes(before) ? before : names[0]);
+  redraw();
+}
+function showCamera(name) {
+  if (!name || !frame.info.cameras[name] || name === camera) return drawPhoto();
+  camera = lastCamera = name; zoom = null; $("photoName").textContent = name.replace("_", " ");
+  [...$("strip").children].forEach(b => b.classList.toggle("on", b.dataset.camera === name));
+  const i = new Image(); photoImage = i; i.onload = drawPhoto; i.src = photoFile(name);
+  drawOverlay();
+}
+function inDots(i) {  // is this point drawn on the photo?
+  return colours[4 * i + 3];
+}
+function drawOverlay() {  // points as a picture of the same size as the photo; near ones hide far ones
+  if (!camera || !colours) return;
+  const c = frame.info.cameras[camera], {width, height} = c;
+  overlay = overlay || document.createElement("canvas"); overlay.width = width; overlay.height = height;
+  if (dots) {
+    const picture = new ImageData(width, height), depth = new Float32Array(width * height).fill(1e9);
+    for (let i = 0; i < frame.n; i++) {
+      if (!inDots(i)) continue;
+      const q = project(c, frame.p[3 * i], frame.p[3 * i + 1], frame.p[3 * i + 2]);
+      if (!q || q[0] < 0 || q[1] < 0 || q[0] >= width || q[1] >= height) continue;
+      const r = Math.max(1, Math.min(4, Math.round(16 / q[2]))), u = Math.floor(q[0]), v = Math.floor(q[1]);
+      for (let b = Math.max(0, v - r); b <= Math.min(height - 1, v + r); b++) for (let a = Math.max(0, u - r); a <= Math.min(width - 1, u + r); a++) {
+        const k = b * width + a; if (depth[k] <= q[2]) continue;
+        depth[k] = q[2]; picture.data.set([colours[4 * i], colours[4 * i + 1], colours[4 * i + 2], 210], 4 * k);
+      }
+    }
+    overlay.getContext("2d").putImageData(picture, 0, 0);
+  }
+  drawPhoto();
+}
+function photoView() {  // zoom = {s: screen pixels per photo pixel, x, y: photo's corner}
+  if (zoom) return zoom;
+  const c = frame.info.cameras[camera], top = 40, w = photo.clientWidth, h = photo.clientHeight - top, s = Math.min(w / c.width, h / c.height);
+  return {s, x: (w - s * c.width) / 2, y: top + (h - s * c.height) / 2};
+}
+let photoPending = false;
+function drawPhoto() {
+  if (photoPending || !camera) return;
+  photoPending = true;
+  requestAnimationFrame(() => {
+    photoPending = false; if (!camera) return;
+    const c = frame.info.cameras[camera], d = devicePixelRatio; photo.width = photo.clientWidth * d; photo.height = photo.clientHeight * d;
+    const {s, x, y} = photoView(); pen.setTransform(s * d, 0, 0, s * d, x * d, y * d);
+    if (photoImage.complete && photoImage.naturalWidth) pen.drawImage(photoImage, 0, 0, c.width, c.height);
+    if (overlay && dots) pen.drawImage(overlay, 0, 0);
+    const outline = () => { pen.strokeStyle = "#000"; pen.lineWidth = 4 / s; pen.stroke(); pen.strokeStyle = "#fff"; pen.lineWidth = 1.8 / s; pen.stroke(); };
+    for (const i of picks.slice(-1)) { const q = project(c, ...frame.p.subarray(3 * i, 3 * i + 3)); if (q) { pen.beginPath(); pen.arc(q[0], q[1], 9 / s, 0, 7); outline(); } }
+  });
+}
+
+// ---------- mouse and keys ----------
+function pick(px, py) {
+  if (!frame) return;
+  const m = matrix(), k = +$("stretch").value, W = canvas.clientWidth, H = canvas.clientHeight;
+  const best = nearest((x, y, z) => {
+    const w = m[3] * x + m[7] * y + m[11] * z * k + m[15];
+    return w < .2 ? null : [((m[0] * x + m[4] * y + m[8] * z * k + m[12]) / w + 1) / 2 * W, (1 - (m[1] * x + m[5] * y + m[9] * z * k + m[13]) / w) / 2 * H, w];
+  }, px, py);
+  select(best);
+  if (best >= 0 && camera) {  // show it in a photo, too
+    const point = frame.p.subarray(3 * best, 3 * best + 3), c = frame.info.cameras[camera], q = project(c, ...point);
+    if (!q || q[0] < 0 || q[1] < 0 || q[0] > c.width || q[1] > c.height) showCamera(bestCamera(point));
+  }
+}
+function pickInPhoto(px, py) {
+  const {s, x: ox, y: oy} = photoView(), c = frame.info.cameras[camera];
+  const best = nearest((x, y, z) => { const q = project(c, x, y, z); return q && [q[0] * s + ox, q[1] * s + oy, q[2]]; }, px, py);
+  if (best >= 0) [cam.x, cam.y, cam.z] = frame.p.subarray(3 * best, 3 * best + 3);
+  select(best);
+}
+function nearest(toScreen, px, py) {
+  let best = -1, bestCost = Infinity;
+  for (let i = 0; i < frame.n; i++) {
+    const x = frame.p[3 * i], y = frame.p[3 * i + 1], z = frame.p[3 * i + 2];
+    if (!visible(i)) continue;
+    const q = toScreen(x, y, z); if (!q) continue;
+    const dx = q[0] - px, dy = q[1] - py, d = dx * dx + dy * dy, cost = d + q[2] * .5;
+    if (d < 100 && cost < bestCost) { bestCost = cost; best = i; }  // close to the mouse, then close to us
+  }
+  return best;
+}
+function select(best) {
+  drawPhoto();
+  if (best < 0) { picks = []; $("info").textContent = HELP; return redraw(); }
+  picks = [...picks.slice(-1), best];
+  const q = i => frame.p.subarray(3 * i, 3 * i + 3), describe = i => { const [x, y, z] = q(i);
+    return `${LABELS[frame.label[i]][0]}, AURA class: ${S.classes[frame.raw[i]] || frame.raw[i]}, LiDAR: ${S.sensors[frame.sensor[i]]}\nx ${x.toFixed(2)}  y ${y.toFixed(2)}  height ${z.toFixed(3)} m`; };
+  let text = describe(best);
+  if (picks.length === 2) { const [a, b] = picks.map(q);
+    text += `\nTo the previous point: ${((b[2] - a[2]) * 100).toFixed(1)} cm height, ${Math.hypot(b[0] - a[0], b[1] - a[1]).toFixed(2)} m sideways`; }
+  $("info").textContent = text; redraw();
+}
+let drag = null;
+canvas.onpointerdown = e => { drag = {x: e.clientX, y: e.clientY, moved: 0, pan: e.button !== 0 || e.shiftKey}; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointermove = e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+  if (drag.moved < 4) return;
+  if (drag.pan) {
+    const s = cam.dist * 2 / 1.8 / canvas.clientHeight, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    cam.x += (-dx * sy + dy * cy) * s; cam.y += (dx * cy + dy * sy) * s;
+  } else { cam.yaw -= dx * .005; cam.pitch = Math.min(Math.PI / 2, Math.max(-.1, cam.pitch + dy * .005)); }
+  redraw();
+};
+canvas.onpointerup = e => { if (drag && drag.moved < 4 && !drag.pan) pick(e.offsetX, e.offsetY); drag = null; };
+canvas.onpointercancel = () => { drag = null; };
+canvas.oncontextmenu = e => e.preventDefault();
+canvas.addEventListener("wheel", e => { e.preventDefault(); cam.dist = Math.min(200, Math.max(1.5, cam.dist * Math.exp(e.deltaY * .0015))); redraw(); }, {passive: false});
+let slide = null;
+photo.onpointerdown = e => { if (camera) { slide = {x: e.clientX, y: e.clientY, moved: 0}; photo.setPointerCapture(e.pointerId); } };
+photo.onpointermove = e => {
+  if (!slide) return;
+  const dx = e.clientX - slide.x, dy = e.clientY - slide.y; slide.x = e.clientX; slide.y = e.clientY; slide.moved += Math.abs(dx) + Math.abs(dy);
+  if (slide.moved < 4) return;
+  const v = photoView(); zoom = {s: v.s, x: v.x + dx, y: v.y + dy}; drawPhoto();
+};
+photo.onpointerup = e => { if (slide && slide.moved < 4) pickInPhoto(e.offsetX, e.offsetY); slide = null; };
+photo.onpointercancel = () => { slide = null; };
+photo.addEventListener("wheel", e => {
+  e.preventDefault(); if (!camera) return;
+  const v = photoView(), s = Math.min(12, Math.max(.1, v.s * Math.exp(-e.deltaY * .0015))), f = s / v.s;
+  zoom = {s, x: e.offsetX - (e.offsetX - v.x) * f, y: e.offsetY - (e.offsetY - v.y) * f}; drawPhoto();
+}, {passive: false});
+const fitPhoto = () => { zoom = null; drawPhoto(); };
+const largePhoto = () => { $("large").textContent = $("photo").classList.toggle("large") ? "Smaller" : "Larger"; fitPhoto(); redraw(); };
+const toggleDots = () => { dots = !dots; $("dots").classList.toggle("on", dots); if (frame) drawOverlay(); };
+$("dots").onclick = toggleDots; $("fit").onclick = fitPhoto; $("large").onclick = largePhoto;
+const toggleLight = () => { light = !light; redraw(); };
+addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.type === "range") return;
+  const action = {ArrowRight: () => step(1), ArrowLeft: () => step(-1), r: wholeFrame, t: fromAbove, b: toggleLight, f: fitPhoto, l: largePhoto, p: toggleDots}[e.key]
+    || (MODES[+e.key - 1] && (() => setMode(MODES[+e.key - 1][0])));
+  if (action) { e.preventDefault(); action(); }
+});
+addEventListener("resize", () => { redraw(); drawPhoto(); });
+$("reset").onclick = wholeFrame; $("above").onclick = fromAbove; $("paper").onclick = toggleLight;
+function sliders() { $("stretchV").textContent = $("stretch").value + "×"; redraw(); }
+for (const id of ["stretch", "size"]) $(id).oninput = sliders;
+
+// ---------- start ----------
+MODES.forEach(([id, name], i) => { const b = document.createElement("button"); b.textContent = name; b.dataset.mode = id; b.title = "Key " + (i + 1); b.onclick = () => setMode(id); $("modes").append(b); });
+let last = null;
+for (const f of S.frames) {
+  if (f.scene !== last) { const h = document.createElement("h2"); h.textContent = f.scene; $("frames").append(h); last = f.scene; }
+  const b = document.createElement("button"); b.className = "frame"; b.dataset.n = f.number; b.textContent = `${f.number}. ${(+f.frame / 1e9).toFixed(1)}`; b.title = f.frame;
+  b.onclick = () => { show(f.number); b.blur(); }; $("frames").append(b);
+}
+sliders(); setMode("labels"); show(+location.hash.slice(1) || S.frames[0].number);
+</script>
+</html>
