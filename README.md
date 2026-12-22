@@ -207,8 +207,9 @@ The input must look like the training data, or the results will be poor:
   first and last points are 1.3 m apart. Correct this with the per-point timestamps.
   Drop points with time 0 first if your driver uses 0 for "unknown", as in AURA.
 - **All LiDARs at the same moment:** the end of the sweep.
-- **Reflectivity 0 to 255**, as from Ouster's `reflectivity` field. If yours has another
-  scale, train and run with `data.train.use_strength=False data.val.use_strength=False`.
+- **Reflectivity is not used by default**; the model sees zeros instead. To use it, train
+  with `data.train.use_strength=True data.val.use_strength=True`. Your values must then be
+  0 to 255, as from Ouster's `reflectivity` field.
 
 ```python
 import numpy as np

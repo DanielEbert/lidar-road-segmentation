@@ -18,10 +18,10 @@ class LidarRoadDataset(DefaultDataset):
     frame_stride       use every n-th keyframe of each scene (neighbours look alike)
     limit              use only this many frames, evenly spread; for quick tests
     sensor_drop_prob   chance to remove one random LiDAR (training only)
-    use_strength       False feeds zeros instead of reflectivity
+    use_strength       True feeds reflectivity; False (default) feeds zeros
     """
 
-    def __init__(self, frame_stride=1, limit=None, sensor_drop_prob=0.0, use_strength=True, **kwargs):
+    def __init__(self, frame_stride=1, limit=None, sensor_drop_prob=0.0, use_strength=False, **kwargs):
         self.frame_stride = frame_stride
         self.limit = limit
         self.sensor_drop_prob = sensor_drop_prob

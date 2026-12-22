@@ -35,7 +35,7 @@ def decide(probability, threshold=0.5):
 class Segmenter:
     """
     xyz            (N, 3) metres, x forward, y left, z up, z = 0 at road level
-    reflectivity   (N,) 0-255, the same scale as in training
+    reflectivity   (N,) 0-255, the same scale as in training; ignored unless trained with use_strength
     ego_box        box around your own vehicle, or None if already removed
     threshold      road if its probability >= threshold; raise it to be more careful
     """
@@ -51,7 +51,7 @@ class Segmenter:
         cfg.model.backbone.shuffle_orders = False  # repeatable output
         self.torch = torch
         self.grid_size = cfg.grid_size
-        self.use_strength = cfg.data.val.get("use_strength", True)
+        self.use_strength = cfg.data.val.get("use_strength", False)
         self.ego_box = ego_box
         self.threshold = threshold
         self.model = build_model(cfg.model).cuda().eval()
