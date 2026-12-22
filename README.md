@@ -156,10 +156,10 @@ python tools/train.py --config-file configs/lidar_road.py --num-gpus 4 \
 ```
 
 The full set has 1257 training scenes with about 50,000 keyframes. The config uses every
-second one: about 25,000 frames per epoch, 750,000 over 30 epochs. Estimate the time from
+fourth one: about 12,500 frames per epoch, 375,000 over 30 epochs. Estimate the time from
 the speed you saw in the pilot:
 
-    hours = 750000 / (frames per second over all GPUs) / 3600
+    hours = 375000 / (frames per second over all GPUs) / 3600
 
 Continue an interrupted run:
 

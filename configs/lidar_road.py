@@ -80,7 +80,7 @@ data = dict(
         type=dataset_type,
         split="train",
         data_root=data_root,
-        frame_stride=2,  # 1 Hz; use 1 for the small pilot
+        frame_stride=4,  # 0.5 Hz; use 1 for the small pilot
         sensor_drop_prob=0.2,
         transform=[
             dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
