@@ -11,11 +11,11 @@ from pathlib import Path
 from .labels import AURA_CLASSES, IGNORE, NAMES, to_target
 
 
-def load_entries(root, split):
-    """[(scene name, frame entry), ...] in recording order."""
+def load_entries(root, split, stride=1):
+    """[(scene name, frame entry), ...] in recording order; every stride-th frame of each scene."""
     entries = []
     for path in sorted((Path(root) / split).glob("*/index.json")):
-        for entry in json.loads(path.read_text())["frames"]:
+        for entry in json.loads(path.read_text())["frames"][::stride]:
             entries.append((path.parent.name, entry))
     return entries
 

@@ -22,11 +22,11 @@ NAMES = ("road", "flat", "object")
 ROAD, FLAT, OBJECT = 0, 1, 2
 IGNORE = -1
 
-ROAD_IDS = (1, 4)
-# Flat, but not road. What matters is road or not road; flat and object are both "not
+ROAD_IDS = (1,)
+# Flat, but not road. Rail tracks (4) mostly have their own bed beside the road. What matters is road or not road; flat and object are both "not
 # road", and mixing them up is harmless. AURA's own class 28 "ground" is often the
 # raised side of a curb.
-FLAT_IDS = (2, 3, 26, 28)
+FLAT_IDS = (2, 3, 4, 26, 28)
 IGNORE_IDS = (0, 27, 31)
 # Everything else is an object.
 

@@ -7,8 +7,9 @@ harmless. People called road hide in a plain IoU, so they get their own number.
 import numpy as np
 
 from .labels import AURA_CLASSES, FLAT, NAMES, OBJECT, ROAD, VULNERABLE_IDS, to_target
+from .preprocess import MAX_RANGE
 
-RANGES = (0, 5, 10, 15, 25, 50, 1000)
+RANGES = (0, 5, 10, 15, 20, MAX_RANGE)
 
 
 def ratio(a, b):
@@ -30,7 +31,7 @@ def compute(confusion, per_class):
     ious = {f"{name}_iou": ratio(total[k, k], total[k].sum() + total[:, k].sum() - total[k, k])
             for k, name in enumerate(NAMES)}
     small = per_class[list(VULNERABLE_IDS)].sum(0)
-    ranges = [f"{a}-{b} m" if b < 1000 else f"over {a} m" for a, b in zip(RANGES, RANGES[1:])]
+    ranges = [f"{a}-{b} m" for a, b in zip(RANGES, RANGES[1:])]
     result = dict(
         **ious,
         vulnerable_as_road=ratio(small[ROAD], small.sum()),

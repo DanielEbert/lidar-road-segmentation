@@ -1,4 +1,8 @@
-"""Validation after each epoch. Import only with LitePT on sys.path."""
+"""Validation after each epoch. Import only with LitePT on sys.path.
+
+The same frames give the same numbers, on any number of GPUs, and the same as tools/evaluate.py:
+same voxels (InferenceVoxels in the config), same point orders, same decision as segmenter.py.
+"""
 
 import json
 import os
@@ -13,6 +17,7 @@ from engines.hooks.default import HookBase
 
 from .labels import AURA_CLASSES, NAMES, ROAD
 from .metrics import RANGES, compute
+from .segmenter import fixed_orders
 
 
 class Counts:
@@ -51,20 +56,26 @@ class RoadFlatObjectEvaluator(HookBase):
             return
         trainer, log = self.trainer, self.trainer.logger.info
         trainer.model.eval()
-        counts, loss_sum = None, 0.0
+        if comm.get_world_size() > 1:
+            # Each GPU has its own batch norm statistics; the checkpoint stores those of the first.
+            for buffer in trainer.model.buffers():
+                dist.broadcast(buffer, 0)
+        device = next(trainer.model.parameters()).device
+        counts, loss = Counts(device), torch.zeros(2, dtype=torch.float64, device=device)  # sum, batches
         for batch in trainer.val_loader:
-            batch = {k: v.cuda(non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
-            with torch.no_grad():
+            batch = {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+            with torch.no_grad(), fixed_orders(trainer.model):
                 output = trainer.model(batch)
-            counts = counts or Counts(output["seg_logits"].device)
             # Same rule as segmenter.decide with its default threshold.
             probability = output["seg_logits"].float().softmax(1)
             is_road = probability[:, ROAD] >= 0.5
             probability[:, ROAD] = -1
             pred = torch.where(is_road, ROAD, probability.argmax(1))[batch["inverse"]]
             counts.add(pred, batch["origin_segment"], batch["origin_class"], batch["origin_range"])
-            loss_sum += float(output["loss"])
+            loss += torch.stack([output["loss"].double(), loss.new_ones(())])
         counts.reduce()
+        if comm.get_world_size() > 1:
+            dist.all_reduce(loss)
         m = counts.metrics()
         epoch = trainer.epoch + 1
         log(f"Val epoch {epoch}: score {m['score']:.4f} | IoU road {m['road_iou']:.4f} flat {m['flat_iou']:.4f} "
@@ -75,7 +86,7 @@ class RoadFlatObjectEvaluator(HookBase):
         for name, row in sorted(m["wrong_by_class"].items(), key=lambda kv: -np.nan_to_num(kv[1]["wrong"])):
             log(f"  {name:>14}: {row['wrong']:7.2%} wrong of {row['points']} points")
         if trainer.writer is not None:
-            trainer.writer.add_scalar("val/loss", loss_sum / max(1, len(trainer.val_loader)), epoch)
+            trainer.writer.add_scalar("val/loss", float(loss[0] / loss[1]), epoch)
             for key, value in m.items():
                 if isinstance(value, float):
                     trainer.writer.add_scalar(f"val/{key}", value, epoch)

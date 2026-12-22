@@ -5,24 +5,37 @@
     label, probability = model(xyz, reflectivity)
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
 from .labels import FLAT, NAMES, OBJECT, ROAD
-from .preprocess import EGO_BOX, POINT_RANGE, reflectivity_to_uint8, valid_mask
+from .preprocess import EGO_BOX, POINT_RANGE, in_max_range, reflectivity_to_uint8, valid_mask
 
 NOT_EVALUATED = 255
 
 
 def voxelize(xyz, grid_size):
-    """Same grid as LitePT's GridSample. Returns (grid_coord, point per voxel, voxel per point)."""
-    grid = np.floor(xyz / grid_size).astype(np.int64)
+    """Same grid as LitePT's GridSample. Returns (grid_coord, point per voxel, voxel per point).
+
+    The point closest to the middle stands for its voxel, whatever the order of the points.
+    Taking the first one would prefer the LiDAR that comes first in the cloud.
+    """
+    scaled = xyz / grid_size
+    grid = np.floor(scaled).astype(np.int64)
+    off_centre = ((scaled - grid - 0.5) ** 2).sum(axis=1)
     grid -= grid.min(axis=0)
     size = grid.max(axis=0) + 1
     key = (grid[:, 0] * size[1] + grid[:, 1]) * size[2] + grid[:, 2]
-    _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
-    return grid[first], first, inverse.reshape(-1)
+    voxels, inverse = np.unique(key, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    smallest = np.full(len(voxels), np.inf)
+    np.minimum.at(smallest, inverse, off_centre)
+    best = np.flatnonzero(off_centre == smallest[inverse])
+    chosen = np.empty(len(voxels), dtype=np.int64)
+    chosen[inverse[best]] = best
+    return grid[chosen], chosen, inverse
 
 
 def decide(probability, threshold=0.5):
@@ -41,6 +54,18 @@ def fix_orders(model):
     for module in model.modules():
         if hasattr(module, "shuffle_orders"):
             module.shuffle_orders = False
+
+
+@contextmanager
+def fixed_orders(model):
+    """fix_orders for a while, for validation between training epochs."""
+    before = [(m, m.shuffle_orders) for m in model.modules() if hasattr(m, "shuffle_orders")]
+    fix_orders(model)
+    try:
+        yield
+    finally:
+        for module, value in before:
+            module.shuffle_orders = value
 
 
 class Segmenter:
@@ -72,26 +97,27 @@ class Segmenter:
     def __call__(self, xyz, reflectivity):
         """Return per input point: label and the probabilities of the three classes, (N, 3).
 
-        Label: 0 road, 1 flat, 2 object, 255 not evaluated (probabilities are NaN).
+        Label: 0 road, 1 flat, 2 object, 255 not evaluated (probabilities are NaN),
+        for example beyond preprocess.MAX_RANGE.
         """
         torch = self.torch
         xyz = np.asarray(xyz, dtype=np.float32)
         label = np.full(len(xyz), NOT_EVALUATED, dtype=np.uint8)
         probability = np.full((len(xyz), len(NAMES)), np.nan, dtype=np.float32)
-        keep = np.flatnonzero(valid_mask(xyz, POINT_RANGE, self.ego_box))
+        keep = np.flatnonzero(valid_mask(xyz, POINT_RANGE, self.ego_box) & in_max_range(xyz))
         if not len(keep):
             return label, probability
         points = xyz[keep]
         strength = reflectivity_to_uint8(np.asarray(reflectivity)[keep]).astype(np.float32)[:, None] / 255.0
         if not self.use_strength:
             strength[:] = 0
-        grid, first, inverse = voxelize(points, self.grid_size)
-        coord = torch.from_numpy(points[first]).cuda()
+        grid, chosen, inverse = voxelize(points, self.grid_size)
+        coord = torch.from_numpy(points[chosen]).cuda()
         batch = dict(
             coord=coord,
             grid_coord=torch.from_numpy(grid).cuda(),
-            feat=torch.cat([coord, torch.from_numpy(strength[first]).cuda()], dim=1),
-            offset=torch.tensor([len(first)], device="cuda"),
+            feat=torch.cat([coord, torch.from_numpy(strength[chosen]).cuda()], dim=1),
+            offset=torch.tensor([len(chosen)], device="cuda"),
         )
         with torch.no_grad():
             logits = self.model(batch)["seg_logits"].float()

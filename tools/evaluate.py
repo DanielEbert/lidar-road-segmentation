@@ -22,13 +22,13 @@ def main():
     p.add_argument("--checkpoint", default="model_best.pth")
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--split", default="val")
-    p.add_argument("--stride", type=int, default=5, help="use every n-th frame")
+    p.add_argument("--stride", type=int, default=5, help="use every n-th frame of each scene; 5 as in training")
     p.add_argument("--thresholds", type=float, nargs="+", default=[0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
     args = p.parse_args()
     # Points on the car were already removed by the converter.
     model = Segmenter(args.experiment, args.checkpoint, ego_box=None)
     counts = {t: Counts("cpu") for t in args.thresholds}
-    entries = load_entries(args.root, args.split)[::args.stride]
+    entries = load_entries(args.root, args.split, args.stride)
     if not entries:
         raise SystemExit(f"no frames in {args.root / args.split}")
     for number, (scene, entry) in enumerate(entries, 1):

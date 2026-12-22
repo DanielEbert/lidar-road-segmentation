@@ -11,7 +11,7 @@ import pytest
 def train(monkeypatch):
     """tools/train.py with LitePT replaced, so that this runs without a GPU."""
     for name in ("lidar_road.litept_path", "lidar_road.litept_dataset", "lidar_road.litept_evaluator",
-                 "engines", "engines.defaults", "engines.launch", "engines.train"):
+                 "lidar_road.litept_trainer", "engines", "engines.defaults", "engines.launch", "engines.train"):
         monkeypatch.setitem(sys.modules, name, MagicMock())
     path = Path(__file__).parent.parent / "tools" / "train.py"
     spec = importlib.util.spec_from_file_location("train_under_test", path)

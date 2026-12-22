@@ -12,6 +12,7 @@ from engines.defaults import default_argument_parser, default_config_parser, def
 from engines.launch import launch
 from engines.train import TRAINERS
 import lidar_road.litept_evaluator  # noqa: F401
+import lidar_road.litept_trainer  # noqa: F401
 
 
 def scale_learning_rate(cfg):

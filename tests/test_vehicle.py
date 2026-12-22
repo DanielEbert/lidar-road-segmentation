@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from lidar_road.preprocess import EGO_BOX, valid_mask
+from lidar_road.preprocess import EGO_BOX, in_max_range, valid_mask
 from lidar_road.segmenter import voxelize
 from lidar_road.vehicle import motion_compensate, to_vehicle
 
@@ -40,6 +40,11 @@ def test_valid_mask():
     assert EGO_BOX[0] < 0 < EGO_BOX[3]
 
 
+def test_max_range_is_horizontal():
+    points = np.array([[0, 30, 0], [-18, 24, 19], [25, 25, 0], [30.1, 0, 0]], np.float32)
+    assert in_max_range(points).tolist() == [True, True, False, False]
+
+
 def test_voxelize_round_trip():
     xyz = np.random.default_rng(2).uniform(-5, 5, (5000, 3)).astype(np.float32)
     grid, first, inverse = voxelize(xyz, 0.5)
@@ -47,3 +52,17 @@ def test_voxelize_round_trip():
     full = np.floor(xyz / 0.5).astype(int)
     np.testing.assert_array_equal(grid[inverse], full - full.min(0))
     np.testing.assert_array_equal(inverse[first], np.arange(len(first)))
+    # The chosen point is the one closest to the middle of its voxel.
+    off_centre = np.linalg.norm(xyz / 0.5 - full - 0.5, axis=1)
+    closest = np.full(len(first), np.inf)
+    np.minimum.at(closest, inverse, off_centre)
+    np.testing.assert_allclose(off_centre[first], closest)
+
+
+def test_voxelize_does_not_depend_on_the_order_of_the_points():
+    rng = np.random.default_rng(3)
+    xyz = rng.uniform(-5, 5, (5000, 3)).astype(np.float32)
+    shuffled = xyz[rng.permutation(len(xyz))]
+    (grid, first, _), (grid2, first2, _) = voxelize(xyz, 0.5), voxelize(shuffled, 0.5)
+    np.testing.assert_array_equal(grid, grid2)
+    np.testing.assert_array_equal(xyz[first], shuffled[first2])

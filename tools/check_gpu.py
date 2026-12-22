@@ -11,6 +11,8 @@ import torch
 from models import build_model
 from utils.config import Config
 
+from lidar_road.preprocess import MAX_RANGE
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -25,7 +27,7 @@ def main():
 
     coords, grids, offsets, total = [], [], [], 0
     for _ in range(args.batch):
-        distance = 75 * torch.rand(args.points) ** 2
+        distance = MAX_RANGE * torch.rand(args.points) ** 2
         angle = 2 * torch.pi * torch.rand(args.points)
         height = torch.where(torch.rand(args.points) < 0.4, torch.zeros(args.points), 5 * torch.rand(args.points))
         xyz = torch.stack([distance * angle.cos(), distance * angle.sin(), height], 1)
@@ -33,7 +35,7 @@ def main():
         grid = torch.unique(grid - grid.min(0).values, dim=0)
         total += len(grid)
         grids.append(grid)
-        coords.append(grid * cfg.grid_size - torch.tensor([75.0, 75.0, 0.0]))
+        coords.append(grid * cfg.grid_size - torch.tensor([MAX_RANGE, MAX_RANGE, 0.0]))
         offsets.append(total)
     coord = torch.cat(coords).float().cuda()
     segment = torch.where(coord[:, 2] > 0.05, 2, (coord[:, 0] > 0).long())  # object, else flat or road

@@ -16,6 +16,7 @@ clip_grad = 1.0
 mix_prob = 0.0  # LitePT uses 0.8 outdoors; overlaying two scenes blurs ground height
 enable_wandb = False
 save_path = "exp/lidar_road"
+train = dict(type="LidarRoadTrainer")  # lidar_road/litept_trainer.py
 
 model = dict(
     type="DefaultSegmentorV2",
@@ -81,7 +82,8 @@ data = dict(
         type=dataset_type,
         split="train",
         data_root=data_root,
-        frame_stride=4,  # 0.5 Hz; use 1 for the small pilot
+        frame_stride=4,  # a quarter of the keyframes per epoch; use 1 for the small pilot
+        rotate=True,  # another quarter in the next epoch, so that all are used
         sensor_drop_prob=0.2,
         transform=[
             dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
@@ -112,10 +114,7 @@ data = dict(
         frame_stride=5,
         transform=[
             dict(type="Copy", keys_dict={"segment": "origin_segment"}),
-            dict(
-                type="GridSample", grid_size=grid_size, hash_type="fnv", mode="train",
-                return_grid_coord=True, return_inverse=True,
-            ),
+            dict(type="InferenceVoxels", grid_size=grid_size),
             dict(type="ToTensor"),
             dict(
                 type="Collect",

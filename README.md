@@ -21,8 +21,8 @@ in order; each one checks the next.
 
 | Class | AURA labels | Meant for |
 |---|---|---|
-| 0 road | road, rail track | drivable |
-| 1 flat | parking, sidewalk, terrain, AURA's own class "ground" (28) | not road |
+| 0 road | road | drivable |
+| 1 flat | rail track, parking, sidewalk, terrain, AURA's own class "ground" (28) | not road |
 | 2 object | everything else: vehicles, people, poles, walls, plants, ... | not road |
 | ignored | unlabeled, noise, ego | not used in training |
 
@@ -30,6 +30,10 @@ in order; each one checks the next.
 tell a flush sidewalk from the road. Flat and object can be clustered together and split by
 height afterwards. The model keeps them apart only because that costs nothing and shows
 where its errors are.
+
+Rail tracks are flat, not road: in the frames we checked, they mostly have their own bed
+beside the road. Tram tracks set into the road surface are not road either if AURA labels
+them as rail track; look for this in step 3 if you drive in such streets.
 
 AURA has no curb class. A curb normally belongs to the area behind it, so it is flat. The
 edge between road and flat is less exact than the outline of objects: often there is no
@@ -95,6 +99,10 @@ For each keyframe the converter
 3. compensates the vehicle's motion,
 4. removes points beyond 75 m or without a time stamp.
 
+**The model only sees points up to 30 m** from the rear axle, in training, validation and
+use. The files keep everything up to 75 m, so you can change `MAX_RANGE` in
+`lidar_road/preprocess.py` and train again without a new conversion.
+
 ## 3. Look at the labels before training
 
 ```bash
@@ -102,7 +110,7 @@ python -m lidar_road.report --root data/aura
 python -m lidar_road.view3d --root data/aura --cameras --out review/viewer
 ```
 
-The report shows how common each class is. The second command builds a 3D viewer with 30
+The report shows how common each class is, up to 75 m. The second command builds a 3D viewer with 30
 frames and their camera photos. Use `--count` for more, or `--frame SCENE/TIME` for exact
 ones. Copy `review/viewer` to your own computer and open `index.html`; it needs no server.
 
@@ -132,6 +140,9 @@ python tools/train.py --config-file configs/lidar_road.py --num-gpus 1 \
 - `num_worker` is also a total. Raise it if the GPU waits for data.
 - Watch it with `tensorboard --logdir exp`. Nothing is uploaded; Weights & Biases is off.
 
+Validation uses every fifth keyframe of each scene. It treats the points exactly as
+`Segmenter` does in use, so the same model always gets the same numbers.
+
 After every epoch, validation prints and saves to `exp/<name>/metrics.jsonl`:
 
 | Number | Meaning | Good |
@@ -158,8 +169,10 @@ python tools/train.py --config-file configs/lidar_road.py --num-gpus 4 \
     --options save_path=exp/full batch_size=8 num_worker=32
 ```
 
-The full set has 1257 training scenes with about 50,000 keyframes. The config uses every
-fourth one: about 12,500 frames per epoch, 375,000 over 30 epochs. Estimate the time from
+The full set has 1257 training scenes with about 50,000 keyframes. Neighbouring keyframes
+look alike, so each epoch uses every fourth one, about 12,500 frames. The next epoch uses
+the ones after them, so four epochs cover all keyframes. Each scene starts at a random
+offset. Over 30 epochs that is 375,000 frames. Estimate the time from
 the speed you saw in the pilot:
 
     hours = 375000 / (frames per second over all GPUs) / 3600
@@ -183,7 +196,7 @@ every 5 epochs.
 | Too much road blocked | lower the threshold; look at the labels in step 3 |
 | Loss becomes NaN | `--options amp_dtype=bfloat16`, then a lower learning rate |
 | Out of memory | lower `batch_size`, but keep it divisible by the GPU count |
-| More variety wanted | `data.train.frame_stride=1`, or `mix_prob=0.8` (LitePT's outdoor default) |
+| More training wanted | `data.train.frame_stride=2` (twice the frames per epoch), or `mix_prob=0.8` (LitePT's outdoor default) |
 
 ### Choose the threshold and get the final score
 
@@ -191,7 +204,8 @@ every 5 epochs.
 python tools/evaluate.py --experiment exp/full --root data/aura --split val
 ```
 
-This compares several road thresholds. Pick the one with low "as road" rates and an
+This compares several road thresholds on the same frames as during training; the row for
+0.5 repeats the numbers of the best epoch. Pick the one with low "as road" rates and an
 acceptable "road blocked". Only then score that threshold **once** on the
 test split, which was never used for any decision:
 
@@ -213,6 +227,7 @@ The input must look like the training data, or the results will be poor:
   backwards, out of the box around it. At 13 m/s they would look like an obstacle up to
   1.3 m behind the car.
 - **All LiDARs at the same moment:** the end of the sweep.
+- **Up to 30 m:** `Segmenter` ignores points farther away and gives them the label 255.
 - **Reflectivity is not used by default**; the model sees zeros instead. To use it, train
   with `data.train.use_strength=True data.val.use_strength=True`. Your values must then be
   0 to 255, as from Ouster's `reflectivity` field.
@@ -282,7 +297,8 @@ lidar_road/view3d.py        3D viewer page (viewer.html)
 lidar_road/cameras.py       fetches single photos for the viewer
 lidar_road/metrics.py       validation numbers and score
 lidar_road/segmenter.py     trained model for use in your code
-lidar_road/litept_*.py      dataset and validation, registered in LitePT from outside
+lidar_road/sampling.py      which keyframes each epoch uses
+lidar_road/litept_*.py      dataset, trainer and validation, registered in LitePT from outside
 configs/                    training settings
 tools/                      train, evaluate, infer, check_gpu
 ```

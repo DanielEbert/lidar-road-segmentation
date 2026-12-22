@@ -20,7 +20,7 @@ def test_metrics():
     assert m["vulnerable_as_road"] == pytest.approx(1 / 10)
     assert m["score"] == pytest.approx((90 / 111 + 0.8 + 0.9) / 3)
     assert m["by_range"]["0-5 m"]["road_blocked"] == m["road_blocked"]
-    assert np.isnan(m["by_range"]["over 50 m"]["road_blocked"])
+    assert np.isnan(m["by_range"]["20-30 m"]["road_blocked"])
     assert m["wrong_by_class"]["person"] == dict(wrong=pytest.approx(0.1), points=10)
     assert m["wrong_by_class"]["road"] == dict(wrong=pytest.approx(0.1), points=100)
 
