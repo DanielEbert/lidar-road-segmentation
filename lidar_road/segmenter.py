@@ -32,6 +32,17 @@ def decide(probability, threshold=0.5):
     return label
 
 
+def fix_orders(model):
+    """Switch off LitePT's random point orders, so that the same cloud gives the same labels.
+
+    Set on the layers, because LitePT does not pass its shuffle_orders option on to its
+    pooling layers, and those are what shuffles.
+    """
+    for module in model.modules():
+        if hasattr(module, "shuffle_orders"):
+            module.shuffle_orders = False
+
+
 class Segmenter:
     """
     xyz            (N, 3) metres, x forward, y left, z up, z = 0 at road level
@@ -48,13 +59,13 @@ class Segmenter:
 
         experiment = Path(experiment)
         cfg = Config.fromfile(str(experiment / "config.py"))
-        cfg.model.backbone.shuffle_orders = False  # repeatable output
         self.torch = torch
         self.grid_size = cfg.grid_size
         self.use_strength = cfg.data.val.get("use_strength", False)
         self.ego_box = ego_box
         self.threshold = threshold
         self.model = build_model(cfg.model).cuda().eval()
+        fix_orders(self.model)
         state = torch.load(experiment / "model" / checkpoint, map_location="cuda", weights_only=False)["state_dict"]
         self.model.load_state_dict({k.removeprefix("module."): v for k, v in state.items()})
 

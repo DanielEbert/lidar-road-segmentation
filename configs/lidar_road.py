@@ -5,10 +5,11 @@ Based on LitePT's configs/waymo/semseg-litept-small-v1m1.py.
 
 _base_ = ["../third_party/LitePT/configs/_base_/default_runtime.py"]
 
-# batch_size is the total over all GPUs. tools/train.py scales the learning rate
-# with batch_size / base_batch_size, so only batch_size needs changing.
+# batch_size is the total over all GPUs. tools/train.py scales the learning rate with
+# sqrt(batch_size / base_batch_size), so only batch_size needs changing.
 batch_size = 4
 base_batch_size = 12
+scale_lr = True
 num_worker = 8
 enable_amp = True
 clip_grad = 1.0

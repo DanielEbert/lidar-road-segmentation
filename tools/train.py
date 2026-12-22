@@ -15,7 +15,11 @@ import lidar_road.litept_evaluator  # noqa: F401
 
 
 def scale_learning_rate(cfg):
-    factor = cfg.batch_size / cfg.base_batch_size
+    """Adapt the learning rates to the batch size. Square root, as is common for AdamW:
+    linear scaling would leave a batch of 2 with a sixth of the rate, which may be too little."""
+    if not cfg.scale_lr:
+        return
+    factor = (cfg.batch_size / cfg.base_batch_size) ** 0.5
     cfg.optimizer.lr *= factor
     cfg.scheduler.max_lr = [lr * factor for lr in cfg.scheduler.max_lr]
     for group in cfg.param_dicts:

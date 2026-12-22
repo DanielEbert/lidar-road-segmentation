@@ -85,12 +85,15 @@ python -m lidar_road.prepare --out data/aura --work /scratch/aura \
 This selects about 69 GB, spread over the recording days. Remove `--dry-run` to
 start. Blocks are downloaded, converted and deleted one at a time, so `--work` never
 holds more than one. If it stops, run the same command again; finished blocks are kept.
+Frames without a usable vehicle pose or with impossible point times are skipped. They are
+printed and listed in the scene's `index.json`; there should be very few.
 
 For each keyframe the converter
 
 1. loads the raw clouds of the four roof-corner LiDARs (front/rear, left/right),
-2. compensates the vehicle's motion and moves them into the vehicle frame,
-3. removes points on the car itself, beyond 75 m, or without a time stamp.
+2. moves them into the vehicle frame and removes points on the car itself,
+3. compensates the vehicle's motion,
+4. removes points beyond 75 m or without a time stamp.
 
 ## 3. Look at the labels before training
 
@@ -125,7 +128,7 @@ python tools/train.py --config-file configs/lidar_road.py --num-gpus 1 \
 ```
 
 - `batch_size` is the **total over all GPUs** and must be divisible by their number.
-  The learning rate is scaled to it automatically.
+  The learning rate is scaled automatically, with the square root of the batch size.
 - `num_worker` is also a total. Raise it if the GPU waits for data.
 - Watch it with `tensorboard --logdir exp`. Nothing is uploaded; Weights & Biases is off.
 
@@ -206,6 +209,9 @@ The input must look like the training data, or the results will be poor:
 - **Motion compensated:** a spinning LiDAR needs about 0.1 s per turn. At 13 m/s the
   first and last points are 1.3 m apart. Correct this with the per-point timestamps.
   Drop points with time 0 first if your driver uses 0 for "unknown", as in AURA.
+- **Your own car removed before motion compensation.** Compensation moves points on the car
+  backwards, out of the box around it. At 13 m/s they would look like an obstacle up to
+  1.3 m behind the car.
 - **All LiDARs at the same moment:** the end of the sweep.
 - **Reflectivity is not used by default**; the model sees zeros instead. To use it, train
   with `data.train.use_strength=True data.val.use_strength=True`. Your values must then be
@@ -213,26 +219,29 @@ The input must look like the training data, or the results will be poor:
 
 ```python
 import numpy as np
+from lidar_road.preprocess import inside
 from lidar_road.segmenter import Segmenter
 from lidar_road.vehicle import motion_compensate, to_vehicle
 
-MY_CAR = (-1.1, -1.0, -0.5, 3.9, 1.0, 2.0)   # x, y, z min, then max: removes your own car
+MY_CAR = (-1.1, -1.0, -0.5, 3.9, 1.0, 2.0)   # box around your own car: x, y, z min, then max
 model = Segmenter("exp/full", ego_box=MY_CAR, threshold=0.5)
 
-parts = []
+parts, reflectivity = [], []
 for lidar in lidars:
     xyz = to_vehicle(lidar.xyz, lidar.vehicle_from_sensor)            # 4x4 calibration
-    dt = lidar.point_time - end_of_sweep                              # seconds, negative
-    parts.append(motion_compensate(xyz, dt, speed, yaw_rate))         # m/s, rad/s (left +)
-xyz = np.concatenate(parts)
-reflectivity = np.concatenate([lidar.reflectivity for lidar in lidars])
+    keep = ~inside(xyz, MY_CAR) & (lidar.point_time > 0)              # not the car, time known
+    dt = lidar.point_time[keep] - end_of_sweep                        # seconds, negative
+    parts.append(motion_compensate(xyz[keep], dt, speed, yaw_rate))   # m/s, rad/s (left +)
+    reflectivity.append(lidar.reflectivity[keep])
+xyz, reflectivity = np.concatenate(parts), np.concatenate(reflectivity)
 
 label, probability = model(xyz, reflectivity)   # probability: (N, 3) road, flat, object
 road = xyz[label == 0]
 not_road = xyz[(label == 1) | (label == 2)]     # for clustering; 255 = not evaluated
 ```
 
-If your LiDAR driver already compensates motion, leave out `motion_compensate`.
+If your LiDAR driver already compensates motion, leave out `motion_compensate`, and let the
+driver remove the car's points if it can.
 
 **Threshold:** a point is road only if its road probability reaches the threshold.
 Otherwise it is flat or object, whichever is more likely. Raise it from 0.5 (for example to
@@ -241,8 +250,11 @@ Otherwise it is flat or object, whichever is more likely. Raise it from 0.5 (for
 For files with already merged points (`.npy` with x, y, z, reflectivity, or binary `.pcd`):
 
 ```bash
-python tools/infer.py --experiment exp/full --out results --threshold 0.6 cloud.npy
+python tools/infer.py --experiment exp/full --out results --threshold 0.6 \
+    --ego-box -1.1 -1.0 -0.5 3.9 1.0 2.0 cloud.npy
 ```
+
+`--ego-box` is the box around your own car. Without it, the box of AURA's car is used.
 
 The model was trained with sensors about 1.5 m above the road at the four roof corners.
 Other positions may need training with matching data.

@@ -5,7 +5,8 @@
     strength.npy  uint8   (N,)    reflectivity 0-255
     segment.npy   uint8   (N,)    original AURA class ID
     sensor.npy    uint8   (N,)    index into preprocess.SENSORS
-<out>/<split>/<scene>/index.json  written last, so it marks a finished scene
+<out>/<split>/<scene>/index.json  written last, so it marks a finished scene;
+                                also lists the frames that were skipped, and why
 """
 
 import json
@@ -17,22 +18,32 @@ import numpy as np
 from fzi_aura.geometry import transform_matrix
 
 from .labels import AURA_CLASSES
-from .preprocess import SENSORS, reflectivity_to_uint8, valid_mask
+from .preprocess import EGO_BOX, SENSORS, inside, reflectivity_to_uint8, valid_mask
 from .vehicle import motion_compensate, to_vehicle
+
+
+MAX_POSE_GAP = 0.25  # seconds
+
+
+class BadFrame(ValueError):
+    """This frame cannot be converted. It is skipped; the rest of the scene is fine."""
 
 
 def ego_motion(poses, timestamp_ns):
     """(speed m/s, yaw rate rad/s) over the 0.1 s before a frame.
+    Falls back to the 0.1 s after it if there is no pose shortly before.
 
     poses: {timestamp_ns: 4x4 odom_from_vehicle} of the whole scene. Looked up by time on
     purpose: the SDK's frame.index counts filtered frames, not samples of the scene.
     """
     times = sorted(poses)
     i = times.index(timestamp_ns)
-    other = times[i - 1] if i > 0 else times[i + 1]
+    neighbours = times[max(0, i - 1):i] + times[i + 1:i + 2]
+    close = [t for t in neighbours if abs(t - timestamp_ns) <= MAX_POSE_GAP * 1e9]
+    if not close:
+        raise BadFrame(f"no other ego pose within {MAX_POSE_GAP} s")
+    other = close[0]
     dt = (other - timestamp_ns) / 1e9
-    if abs(dt) > 0.25:
-        raise ValueError(f"no ego pose close to {timestamp_ns}")
     relative = np.linalg.inv(poses[timestamp_ns]) @ poses[other]
     return relative[0, 3] / dt, np.arctan2(relative[1, 0], relative[0, 0]) / dt
 
@@ -62,14 +73,18 @@ def fuse_frame(frame, poses):
                     f"AURA class {class_id} is now {name!r}; update lidar_road/labels.py"
                 )
         t = cloud.field("t").astype(np.int64)
+        if not len(t):
+            raise BadFrame(f"{sensor}: no points")
         dt = (sweep_start_ns(cloud.path) - frame.timestamp_ns + t) / 1e9
         if dt.min() < -0.25 or dt.max() > 0.05:
-            raise ValueError(f"{sensor}: point times {dt.min():.3f}..{dt.max():.3f} s do not fit the frame")
+            raise BadFrame(f"{sensor}: point times {dt.min():.3f}..{dt.max():.3f} s do not fit the frame")
         xyz = to_vehicle(cloud.xyz, calibration.base_from_sensor(f"lidar/{sensor}"))
+        # Before motion compensation, which would move points on the car out of the box.
+        on_car = inside(xyz, EGO_BOX)
         xyz = motion_compensate(xyz, dt, speed, yaw_rate).astype(np.float32)
         # t = 0 means "time unknown": about 1% of the points, at the two edges of each LiDAR's
         # view. They cannot be motion compensated, so they would end up in the wrong place.
-        keep = valid_mask(xyz) & (t > 0)
+        keep = valid_mask(xyz) & ~on_car & (t > 0)
         parts["coord"].append(xyz[keep])
         parts["strength"].append(reflectivity_to_uint8(cloud.field("reflectivity"))[keep])
         parts["segment"].append(labels.semantic_id[keep].astype(np.uint8))
@@ -92,11 +107,15 @@ def convert_scene(scene, scene_dir):
         int(s["timestamp_ns"]): transform_matrix(s["ego_pose"]["position"], s["ego_pose"]["orientation_xyzw"])
         for s in scene.load_samples()
     }
-    entries = []
+    entries, skipped = [], []
     for i in range(len(frames)):
         frame = frames[i]
-        data = fuse_frame(frame, poses)
         name = str(frame.timestamp_ns)
+        try:
+            data = fuse_frame(frame, poses)
+        except BadFrame as error:
+            skipped.append({"frame": name, "reason": str(error)})
+            continue
         (scene_dir / name).mkdir(parents=True, exist_ok=True)
         for key, value in data.items():
             np.save(scene_dir / name / f"{key}.npy", value)
@@ -107,7 +126,7 @@ def convert_scene(scene, scene_dir):
                 int(k): int(v) for k, v in zip(*np.unique(data["segment"], return_counts=True))
             },
         })
-    index = {"scene_id": scene.scene_id, "frames": entries}
+    index = {"scene_id": scene.scene_id, "frames": entries, "skipped": skipped}
     scene_dir.mkdir(parents=True, exist_ok=True)
     temporary = index_path.with_suffix(".tmp")
     temporary.write_text(json.dumps(index))
@@ -141,4 +160,6 @@ def convert_root(root, split, out, workers=4, scene_ids=None):
             index = future.result()
             frames += len(index["frames"])
             print(f"  {futures[future].name}: {len(index['frames'])} frames", flush=True)
+            for entry in index.get("skipped", []):
+                print(f"    skipped {entry['frame']}: {entry['reason']}", flush=True)
     return frames

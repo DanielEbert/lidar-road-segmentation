@@ -6,11 +6,14 @@ axle at road level, x forward, y left, z up. All points as seen at ONE moment.
     parts = []
     for lidar in lidars:
         xyz = to_vehicle(lidar.xyz, lidar.vehicle_from_sensor)
-        xyz = motion_compensate(xyz, lidar.point_time - reference_time, speed, yaw_rate)
-        parts.append(xyz)
+        keep = ~inside(xyz, MY_CAR) & (lidar.point_time > 0)  # inside: see preprocess.py
+        dt = lidar.point_time[keep] - reference_time
+        parts.append(motion_compensate(xyz[keep], dt, speed, yaw_rate))
     xyz = np.concatenate(parts)
 
-Drop points with time 0 first if your driver writes 0 for "unknown", as in AURA's raw data.
+Remove points on your own car BEFORE motion_compensate. It moves them backwards, out of the
+box around the car, where they look like an obstacle.
+Also drop points with time 0 if your driver writes 0 for "unknown", as in AURA's raw data.
 Skip motion_compensate if your driver already does it, or the correction is applied twice.
 Use the end of the sweep as reference_time, as AURA does, and the same one for all LiDARs.
 """

@@ -5,6 +5,7 @@ _base_ = ["./lidar_road.py"]
 save_path = "exp/overfit"
 epoch = 500  # 10 rounds of 50 passes over the 20 frames
 eval_epoch = 10
+scale_lr = False  # full learning rate, so that slow learning does not look like a broken setup
 model = dict(backbone=dict(drop_path=0.0))
 grid_size = 0.05
 
